@@ -362,8 +362,7 @@ function mailsView() {
     let mail, analysis = null;
     try {
       mail = await api("GET", "mails/" + id);
-      try { analysis = await api("GET", "mails/" + id + "/analysis"); }
-      catch (e) { if (e.status !== 404) throw e; }
+      analysis = mail.analysis || null;      // 저장된 요약은 본문과 함께 온다
     } catch (e) {
       detailHost.replaceChildren(h("div", { class: "panel" }, backBtn(), h("div", { class: "msg err" }, e.message)));
       return;
@@ -463,9 +462,10 @@ function mailsView() {
       h("div", { class: "muted" }, "받는사람: " + mail.recipient),
       h("div", { class: "muted" }, "날짜: " + mail.mail_date),
       mail.attachments.length ? h("div", { class: "muted" }, "첨부: " + mail.attachments.join(", ")) : null,
+      // 요약은 본문을 다 읽기 전에 쓰는 것이므로 본문 위에 둔다
+      h("h3", {}, "요약·답장 초안"), dbox, analysisHost,
       h("h3", {}, "본문"), h("pre", { class: "body" }, mail.body || "(본문 없음)"),
       mail.truncated ? h("p", { class: "muted" }, "본문이 길어 앞부분만 저장했습니다.") : null,
-      h("h3", {}, "요약·답장 초안"), dbox, analysisHost,
       h("h3", {}, "답장 보내기"),
       h("label", {}, "받는사람"), replyTo,
       h("label", {}, "제목"), replySubject,

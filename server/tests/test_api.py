@@ -129,7 +129,9 @@ def test_admin_analysis_on_request_only(client, admin, monkeypatch):
 
     assert calls == []                                          # 수집만으로는 Claude 를 부르지 않는다
     assert client.get(f"/mails/{mail_id}/analysis", headers=admin).status_code == 404
+    assert client.get(f"/mails/{mail_id}", headers=admin).json()["analysis"] is None
     r = client.post(f"/mails/{mail_id}/analysis", headers=admin)
+    assert client.get(f"/mails/{mail_id}", headers=admin).json()["analysis"]["summary"] == r.json()["summary"]
     assert r.status_code == 200 and r.json()["actions"] == ["재고 확인"]
     assert client.post(f"/mails/{mail_id}/analysis", headers=admin).status_code == 200
     assert len(calls) == 1                                      # 두 번째 요청은 저장된 결과

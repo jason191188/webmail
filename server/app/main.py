@@ -592,9 +592,12 @@ def get_mail(mail_id: int, user=Depends(admin_user)):
         conn.execute("UPDATE mails SET read_at = ? WHERE id = ? AND read_at IS NULL", (db.now(), mail_id))
         replies = conn.execute("SELECT * FROM sent_replies WHERE mail_id = ? ORDER BY id DESC",
                                (mail_id,)).fetchall()
+        analysis = conn.execute("SELECT * FROM analyses WHERE mail_id = ?", (mail_id,)).fetchone()
     out = {k: mail[k] for k in ("id", "sender", "recipient", "subject", "mail_date", "attachments",
                                 "body", "truncated", "fetched_at", "reply_to")}
     out["replies"] = [reply_out(r) for r in replies]
+    # 저장된 요약이 있으면 함께 준다. 없으면 null (화면이 따로 물어보지 않아도 되게)
+    out["analysis"] = analysis_out(analysis) if analysis else None
     return out
 
 
