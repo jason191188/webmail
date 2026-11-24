@@ -4,7 +4,7 @@ import logging
 
 from pywebpush import WebPushException, webpush
 
-from . import db
+from . import db, security
 from .config import settings
 
 log = logging.getLogger("push")
@@ -90,11 +90,17 @@ def notify_new_mails(user_id: int, mails: list[dict]) -> None:
     """새 메일 알림. 한꺼번에 많이 오면 한 건으로 묶는다."""
     if not mails:
         return
+    # mail_ids 와 read_token 은 알림의 「읽음」 버튼이 로그인 없이 읽음 처리를 요청할 때 쓴다
+    def readable(ids: list[int]) -> dict:
+        return {"mail_ids": ids, "read_token": security.read_token(ids)}
+
     if len(mails) > 3:
         payloads = [{"title": f"새 메일 {len(mails)}건",
-                     "body": " / ".join(m["subject"] for m in mails[:3]) + " 외", "tag": "mail-batch"}]
+                     "body": " / ".join(m["subject"] for m in mails[:3]) + " 외", "tag": "mail-batch",
+                     **readable([m["id"] for m in mails])}]
     else:
-        payloads = [{"title": "새 메일: " + m["subject"], "body": m["sender"], "tag": f"mail-{m['id']}"}
+        payloads = [{"title": "새 메일: " + m["subject"], "body": m["sender"], "tag": f"mail-{m['id']}",
+                     **readable([m["id"]])}
                     for m in mails]
     try:
         send_to_user(user_id, payloads)

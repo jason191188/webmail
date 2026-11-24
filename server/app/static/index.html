@@ -47,12 +47,23 @@
   .msg.ok { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
   .login { max-width: 380px; margin: 9vh auto 0; }
   .mail-layout { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; gap: 16px; align-items: start; }
-  @media (max-width: 800px) { .mail-layout { grid-template-columns: 1fr; } }
+  .back-btn { display: none; margin-bottom: 12px; }
+  /* 좁은 화면(휴대폰, 설치한 앱)에서는 목록과 본문을 한 번에 하나만 보여준다 */
+  @media (max-width: 800px) {
+    .mail-layout { grid-template-columns: 1fr; }
+    .mail-layout.has-selection > .list-pane { display: none; }
+    .mail-layout:not(.has-selection) > .detail-pane { display: none; }
+    .back-btn { display: inline-block; }
+    pre.body { max-height: none; }
+  }
   .mail-list { list-style: none; margin: 0; padding: 0; }
   .mail-list li { padding: 10px 12px; border-bottom: 1px solid var(--line); border-radius: 7px; }
   .mail-list li.clickable { cursor: pointer; }
   .mail-list li.selected { background: var(--soft); }
-  .mail-list .subject { font-weight: 600; overflow-wrap: anywhere; }
+  .mail-list .subject { font-weight: 700; overflow-wrap: anywhere; }
+  .mail-list li:not(.read) .subject::before { content: "●"; color: var(--accent); font-size: 10px;
+           margin-right: 6px; vertical-align: 2px; }
+  .mail-list li.read .subject { font-weight: 400; }
   .badge { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 10px;
            background: var(--soft); color: var(--accent); margin-left: 6px; vertical-align: 1px; }
   pre.body { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: 0; padding: 12px;
@@ -262,8 +273,22 @@ function pushControl(box) {
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.addEventListener("message", (ev) => {
-    if (ev.data && ev.data.type === "new-mail" && state.onNewMail) state.onNewMail();
+    if (!ev.data) return;
+    if (ev.data.type === "new-mail" && state.onNewMail) state.onNewMail();
+    // 알림을 눌러 들어온 경우: 메일 화면을 다시 그리면서 그 메일을 연다
+    if (ev.data.type === "open-mail") {
+      state.pendingOpen = ev.data.id;
+      if (state.user) { state.tab = "mails"; render(); }
+    }
   });
+}
+
+// 이 메일의 알림이 아직 떠 있으면 지운다 (앱에서 이미 읽었으므로)
+async function closeNotification(id) {
+  try {
+    const reg = await navigator.serviceWorker.getRegistration(BASE);
+    for (const n of await reg.getNotifications({ tag: "mail-" + id })) n.close();
+  } catch (e) {}
 }
 
 // ---------- 메일 ----------
@@ -274,13 +299,45 @@ async function loadMails() {
 function mailsView() {
   const box = msgBox();
   const listHost = h("div", {});
-  const detailHost = h("div", {});
+  const detailHost = h("div", { class: "detail-pane" });
+  const layout = h("div", { class: isAdmin() ? "mail-layout" : "" });
+  const isNarrow = () => window.matchMedia("(max-width: 800px)").matches;
+  let listScroll = 0;
+
+  // 좁은 화면에서는 메일을 열면 본문만 보이고, 뒤로 가기(버튼·제스처)로 목록에 돌아온다
+  function openMail(id) {
+    const narrow = isNarrow();
+    if (narrow) {
+      if (!state.selected) listScroll = window.scrollY;
+      if (!(history.state && history.state.mail)) history.pushState({ mail: true }, "");
+    }
+    state.selected = id; drawList(); drawDetail();
+    if (narrow) window.scrollTo(0, 0);
+  }
+  function closeMail() {
+    state.selected = null; drawList(); drawDetail();
+    window.scrollTo(0, listScroll);
+  }
+  const backBtn = () => h("button", { class: "back-btn", onclick: () => {
+    if (history.state && history.state.mail) history.back(); else closeMail();
+  } }, "← 목록");
+  state.onBack = () => { if (state.tab === "mails" && state.selected) closeMail(); };
+
+  // 본문을 볼 수 없는 일반 사용자는 목록에서 눌러 읽음 처리한다
+  async function markRead(m) {
+    if (m.read) return;
+    try { await api("POST", "mails/" + m.id + "/read"); m.read = true; closeNotification(m.id); drawList(); }
+    catch (e) { box.show(e.message, false); }
+  }
 
   function drawList() {
+    layout.classList.toggle("has-selection", !!state.selected);
+    readAllBtn.classList.toggle("hidden", !state.mails.some(m => !m.read));
     listHost.replaceChildren(state.mails.length
       ? h("ul", { class: "mail-list" }, state.mails.map(m =>
-          h("li", { class: (isAdmin() ? "clickable " : "") + (state.selected === m.id ? "selected" : ""),
-                    onclick: isAdmin() ? () => { state.selected = m.id; drawList(); drawDetail(); } : null },
+          h("li", { class: (isAdmin() || !m.read ? "clickable " : "") + (m.read ? "read " : "")
+                           + (state.selected === m.id ? "selected" : ""),
+                    onclick: isAdmin() ? () => openMail(m.id) : () => markRead(m) },
             h("div", { class: "subject" }, m.subject,
               m.has_attachments ? h("span", { class: "badge" }, "첨부") : null,
               m.is_bulk ? h("span", { class: "badge" }, "광고") : null,
@@ -301,17 +358,21 @@ function mailsView() {
     const id = state.selected;
     const dbox = msgBox();
     const analysisHost = h("div", {});
-    detailHost.replaceChildren(h("div", { class: "panel" }, h("p", { class: "muted" }, "불러오는 중...")));
+    detailHost.replaceChildren(h("div", { class: "panel" }, backBtn(), h("p", { class: "muted" }, "불러오는 중...")));
     let mail, analysis = null;
     try {
       mail = await api("GET", "mails/" + id);
       try { analysis = await api("GET", "mails/" + id + "/analysis"); }
       catch (e) { if (e.status !== 404) throw e; }
     } catch (e) {
-      detailHost.replaceChildren(h("div", { class: "panel" }, h("div", { class: "msg err" }, e.message)));
+      detailHost.replaceChildren(h("div", { class: "panel" }, backBtn(), h("div", { class: "msg err" }, e.message)));
       return;
     }
     if (state.selected !== id) return;
+    // 본문을 열면 서버가 읽음 처리한다. 목록 표시와 떠 있는 알림도 맞춘다.
+    const opened = state.mails.find(m => m.id === id);
+    if (opened && !opened.read) { opened.read = true; drawList(); }
+    closeNotification(id);
 
     // 답장 칸은 메일을 열 때 한 번 만들고, 초안이 오면 채운다
     const rbox = msgBox();
@@ -396,6 +457,7 @@ function mailsView() {
     } }, "답장 보내기");
 
     detailHost.replaceChildren(h("div", { class: "panel" },
+      backBtn(),
       h("h2", {}, mail.subject),
       h("div", { class: "muted" }, "보낸사람: " + mail.sender),
       h("div", { class: "muted" }, "받는사람: " + mail.recipient),
@@ -427,7 +489,17 @@ function mailsView() {
     box.show(r.new_mails ? "새 메일 " + r.new_mails + "건을 가져왔습니다." : "새 메일이 없습니다.", true);
   }) }, "지금 확인");
 
-  run(null, box, refresh).then(drawDetail);
+  const readAllBtn = h("button", { class: "hidden", onclick: () => run(readAllBtn, box, async () => {
+    await api("POST", "mails/read-all");
+    await refresh();
+  }) }, "모두 읽음");
+
+  run(null, box, refresh).then(() => {
+    // 알림을 눌러 들어왔으면 그 메일을 바로 연다
+    const pending = state.pendingOpen;
+    state.pendingOpen = null;
+    if (pending && isAdmin()) openMail(pending); else drawDetail();
+  });
   clearInterval(state.timer);
   state.timer = setInterval(() => { if (state.tab === "mails" && state.user) refresh().catch(() => {}); }, 60000);
   state.onNewMail = () => { if (state.tab === "mails" && state.user) refresh().catch(() => {}); };
@@ -436,9 +508,9 @@ function mailsView() {
     h("div", { class: "row", style: "margin-bottom:12px" }, syncBtn, pushControl(box)),
     h("p", { class: "muted" }, "서버가 주기적으로 메일함을 확인하고, 이 화면은 1분마다 새로 고칩니다."),
     box,
-    h("div", { class: isAdmin() ? "mail-layout" : "" },
-      h("div", { class: "panel" }, h("h2", {}, "새 메일"), listHost),
-      detailHost));
+    (layout.append(h("div", { class: "panel list-pane" },
+      h("div", { class: "row", style: "margin-bottom:12px" }, h("h2", { style: "margin:0 auto 0 0" }, "새 메일"), readAllBtn),
+      listHost), detailHost), layout));
 }
 
 // ---------- 메일 계정 ----------
@@ -744,6 +816,15 @@ function render() {
       h("div", { class: "tabs" }, tabs.map(([key, label]) =>
         h("button", { class: state.tab === key ? "active" : "", onclick: () => { state.tab = key; render(); } }, label))),
       views[state.tab]()));
+}
+
+window.addEventListener("popstate", () => { if (state.onBack) state.onBack(); });
+// 새로 고침 뒤에 남은 '메일 열림' 기록은 지운다 (목록부터 다시 시작하므로)
+if (history.state && history.state.mail) history.replaceState(null, "");
+// 알림을 눌러 새로 열린 경우 (#mail=번호): 주소에서 지우고, 목록을 불러온 뒤 그 메일을 연다
+{
+  const m = /^#mail=(\d+)$/.exec(location.hash);
+  if (m) { state.pendingOpen = Number(m[1]); history.replaceState(null, "", location.pathname + location.search); }
 }
 
 (async function start() {

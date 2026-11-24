@@ -106,7 +106,7 @@ def test_user_gets_alerts_only(client, staff):
     rows = client.get("/mails", headers=staff, params={"after_id": first}).json()
     assert [r["id"] for r in rows] == [second]
     assert set(rows[0]) == {"id", "sender", "subject", "mail_date", "fetched_at", "has_attachments",
-                            "is_bulk", "notified", "analyzed", "replied"}          # 본문은 없다
+                            "is_bulk", "notified", "read", "analyzed", "replied"}          # 본문은 없다
 
 
 def test_mails_are_private_per_user(client, admin, staff):
@@ -274,9 +274,66 @@ def test_poller_saves_and_notifies(client, staff, monkeypatch):
     assert len(after) == len(before) + 1 and after[0]["subject"] == "새 메일"
     staff_id = client.get("/me", headers=staff).json()["id"]
     assert notified == [(staff_id, [{"title": "새 메일: 새 메일", "body": "김영수 <kim@example.com>",
-                                     "tag": f"mail-{after[0]['id']}"}])]
+                                     "tag": f"mail-{after[0]['id']}", "mail_ids": [after[0]["id"]],
+                                     "read_token": security.read_token([after[0]["id"]])}])]
     assert client.post("/mails/sync", headers=staff).json() == {"new_mails": 0}   # 같은 메일을 두 번 알리지 않는다
     assert len(notified) == 1
+
+
+def test_read_state(client, admin, staff):
+    mine = add_mail("boss", "읽음 확인")
+    theirs = add_mail("staff1", "직원 메일")
+    unread = lambda headers, mail_id: not next(  # noqa: E731
+        m for m in client.get("/mails", headers=headers, params={"limit": 200}).json() if m["id"] == mail_id)["read"]
+    assert unread(admin, mine) and unread(staff, theirs)
+
+    assert client.get(f"/mails/{mine}", headers=admin).status_code == 200      # 본문을 열면 읽음
+    assert not unread(admin, mine)
+
+    assert client.post(f"/mails/{theirs}/read", headers=admin).status_code == 404   # 남의 메일은 안 된다
+    assert unread(staff, theirs)
+    assert client.post(f"/mails/{theirs}/read", headers=staff).status_code == 204
+    assert not unread(staff, theirs)
+
+    another = add_mail("staff1", "또 다른 메일")
+    assert client.post("/mails/read-all", headers=staff).status_code == 204
+    assert not unread(staff, another)
+
+
+def test_read_from_notification(client, staff):
+    """알림의 「읽음」 버튼은 로그인 없이, 알림에 실린 서명으로만 동작한다."""
+    first, second = add_mail("staff1", "알림 1"), add_mail("staff1", "알림 2")
+    token = security.read_token([first])
+    assert client.post("/push/read", json={"mail_ids": [second], "read_token": token}).status_code == 403
+    assert client.post("/push/read", json={"mail_ids": [first, second], "read_token": token}).status_code == 403
+    assert client.post("/push/read", json={"mail_ids": [first], "read_token": token}).status_code == 204
+    rows = {m["id"]: m["read"] for m in client.get("/mails", headers=staff, params={"limit": 200}).json()}
+    assert rows[first] is True and rows[second] is False
+
+
+def test_read_migration_marks_old_mails_read(tmp_path):
+    """읽음 열이 없던 DB 의 기존 메일은 읽은 것으로 옮긴다."""
+    import dataclasses
+
+    original = db.settings
+    db.settings = dataclasses.replace(original, data_dir=tmp_path)
+    try:
+        db.init()
+        with db.connect() as conn:
+            conn.execute("INSERT INTO users (username, password_hash, role, created_at) VALUES ('u', 'x', 'user', 't')")
+            conn.execute("INSERT INTO mails (user_id, uid, sender, recipient, subject, mail_date, attachments,"
+                         " body, truncated, fetched_at) VALUES (1, 'a', 's', 'r', 'old', 'd', '[]', '', 0, 't0')")
+            conn.execute("ALTER TABLE mails DROP COLUMN read_at")
+        db.init()
+        with db.connect() as conn:
+            conn.execute("INSERT INTO mails (user_id, uid, sender, recipient, subject, mail_date, attachments,"
+                         " body, truncated, fetched_at) VALUES (1, 'b', 's', 'r', 'new', 'd', '[]', '', 0, 't1')")
+        db.init()
+        with db.connect() as conn:
+            got = {r["subject"]: r["read_at"] for r in conn.execute("SELECT subject, read_at FROM mails")}
+    finally:
+        db.settings = original
+    assert got == {"old": "t0", "new": None}
 
 
 def test_docs_closed_by_default(client):

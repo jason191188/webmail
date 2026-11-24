@@ -492,13 +492,29 @@ def push_test(user=Depends(current_user)):
     return result
 
 
+class PushReadIn(BaseModel):
+    mail_ids: list[int] = Field(min_length=1, max_length=50)
+    read_token: str = Field(min_length=1, max_length=100)
+
+
+@app.post("/push/read", status_code=204)
+def push_read(body: PushReadIn):
+    """알림의 「읽음」 버튼. 서비스 워커는 로그인 토큰이 없으므로 알림에 실려 온 서명으로 확인한다."""
+    if not security.check_read_token(body.mail_ids, body.read_token):
+        raise HTTPException(403, "서명이 올바르지 않습니다.")
+    with db.connect() as conn:
+        conn.executemany("UPDATE mails SET read_at = ? WHERE id = ? AND read_at IS NULL",
+                         [(db.now(), i) for i in body.mail_ids])
+
+
 # ---------- 메일 알림 ----------
 
 def mail_summary_out(row) -> dict:
     return {"id": row["id"], "sender": row["sender"], "subject": row["subject"],
             "mail_date": row["mail_date"], "fetched_at": row["fetched_at"],
             "has_attachments": row["attachments"] != "[]", "is_bulk": bool(row["is_bulk"]),
-            "notified": bool(row["notified"]), "analyzed": bool(row["analyzed"]),
+            "notified": bool(row["notified"]), "read": row["read_at"] is not None,
+            "analyzed": bool(row["analyzed"]),
             "replied": bool(row["replied"])}
 
 
@@ -536,6 +552,21 @@ def sync_now(user=Depends(current_user)):
         raise HTTPException(502, f"메일 서버 확인에 실패했습니다: {type(e).__name__}")
 
 
+@app.post("/mails/read-all", status_code=204)
+def mark_all_read(user=Depends(current_user)):
+    with db.connect() as conn:
+        conn.execute("UPDATE mails SET read_at = ? WHERE user_id = ? AND read_at IS NULL", (db.now(), user["id"]))
+
+
+@app.post("/mails/{mail_id}/read", status_code=204)
+def mark_read(mail_id: int, user=Depends(current_user)):
+    with db.connect() as conn:
+        cur = conn.execute("UPDATE mails SET read_at = COALESCE(read_at, ?) WHERE id = ? AND user_id = ?",
+                           (db.now(), mail_id, user["id"]))
+        if cur.rowcount == 0:
+            raise HTTPException(404, "메일을 찾을 수 없습니다.")
+
+
 def own_mail(mail_id: int, user) -> dict:
     with db.connect() as conn:
         row = conn.execute("SELECT * FROM mails WHERE id = ? AND user_id = ?",
@@ -557,6 +588,8 @@ def reply_out(row) -> dict:
 def get_mail(mail_id: int, user=Depends(admin_user)):
     mail = own_mail(mail_id, user)
     with db.connect() as conn:
+        # 본문을 열면 읽은 것으로 본다
+        conn.execute("UPDATE mails SET read_at = ? WHERE id = ? AND read_at IS NULL", (db.now(), mail_id))
         replies = conn.execute("SELECT * FROM sent_replies WHERE mail_id = ? ORDER BY id DESC",
                                (mail_id,)).fetchall()
     out = {k: mail[k] for k in ("id", "sender", "recipient", "subject", "mail_date", "attachments",

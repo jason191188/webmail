@@ -1,5 +1,6 @@
 """비밀번호 해시, 세션 토큰, 메일 비밀번호 암호화, 로그인 시도 제한."""
 import hashlib
+import hmac
 import secrets
 import threading
 import time
@@ -59,6 +60,16 @@ def encrypt(text: str) -> str:
 
 def decrypt(token: str) -> str:
     return _fernet().decrypt(token.encode()).decode()
+
+
+def read_token(mail_ids: list[int]) -> str:
+    """알림의 「읽음」 버튼용 서명. 로그인 없이 이 메일들을 읽음 처리하는 데에만 쓸 수 있다."""
+    message = "mail-read:" + ",".join(str(i) for i in mail_ids)
+    return hmac.new(settings.mail_enc_key.encode(), message.encode(), hashlib.sha256).hexdigest()
+
+
+def check_read_token(mail_ids: list[int], token: str) -> bool:
+    return hmac.compare_digest(read_token(mail_ids), token)
 
 
 def is_locked(key: str) -> bool:

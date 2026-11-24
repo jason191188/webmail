@@ -14,6 +14,7 @@ from email.message import EmailMessage
 from email.utils import formatdate, make_msgid, parseaddr
 
 TIMEOUT = 30
+POP_TIMEOUT = 300                   # 메일이 많이 쌓인 메일함은 로그인(PASS) 응답만 수십 초가 걸린다
 MAX_BODY_CHARS = 20000
 MAX_RETR_BYTES = 20 * 1024 * 1024    # 이보다 큰 메일은 앞부분만 받는다
 TOP_LINES = 2000
@@ -34,7 +35,7 @@ def legacy_tls_context() -> ssl.SSLContext:
 
 def open_tls(host: str, port: int, tls_name: str) -> poplib.POP3:
     """로그인 전 단계까지: 접속 후 STLS 로 암호화한다."""
-    pop = poplib.POP3(host, port, timeout=TIMEOUT)
+    pop = poplib.POP3(host, port, timeout=POP_TIMEOUT)
     try:
         pop.host = tls_name or host      # stls() 가 이 이름으로 인증서를 대조한다
         pop.stls(context=legacy_tls_context())

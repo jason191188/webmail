@@ -115,6 +115,7 @@ ADDED_COLUMNS = [
     ("mails", "notified", "INTEGER NOT NULL DEFAULT 1"),
     ("push_subscriptions", "user_agent", "TEXT NOT NULL DEFAULT ''"),
     ("push_subscriptions", "session_hash", "TEXT"),
+    ("mails", "read_at", "TEXT"),           # NULL 이면 아직 안 읽은 메일
 ]
 
 
@@ -146,6 +147,9 @@ def init() -> None:
             existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
             if column not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+                if (table, column) == ("mails", "read_at"):
+                    # 읽음 표시가 생기기 전에 받은 메일은 읽은 것으로 둔다
+                    conn.execute("UPDATE mails SET read_at = fetched_at")
         # 최초 관리자 표시가 없으면, 가장 먼저 만들어진 관리자를 최초 관리자로 지정한다
         if not conn.execute("SELECT 1 FROM users WHERE is_owner = 1").fetchone():
             conn.execute(
