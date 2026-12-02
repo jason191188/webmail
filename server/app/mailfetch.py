@@ -18,6 +18,9 @@ POP_TIMEOUT = 300                   # 메일이 많이 쌓인 메일함은 로�
 MAX_BODY_CHARS = 20000
 MAX_RETR_BYTES = 20 * 1024 * 1024    # 이보다 큰 메일은 앞부분만 받는다
 TOP_LINES = 2000
+# poplib 는 응답 한 줄이 2048바이트를 넘으면 error_proto("line too long") 을 던진다.
+# 줄바꿈 없이 긴 HTML 메일이 흔하므로, 통째로 받는 메일의 최대 크기까지 한 줄로 허용한다.
+poplib._MAXLINE = MAX_RETR_BYTES
 AD_SUBJECT = re.compile(r"^\s*[\(\[]\s*광\s*고\s*[\)\]]")
 
 

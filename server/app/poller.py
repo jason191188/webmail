@@ -1,6 +1,7 @@
 """메일 계정별 새 메일 수집. 수집만 하고 Claude 는 호출하지 않는다."""
 import json
 import logging
+import poplib
 import threading
 
 from . import db, mailfetch, push, security
@@ -45,7 +46,18 @@ def _fetch_new(acc, known: set[str], rules: dict) -> int:
         uids = mailfetch.list_uids(pop)
         new = sorted((num, uid) for uid, num in uids.items() if uid not in known)
         for num, uid in new[:MAX_PER_SYNC]:
-            mail = mailfetch.parse_mail(mailfetch.fetch_raw(pop, num))
+            try:
+                raw = mailfetch.fetch_raw(pop, num)
+            except poplib.error_proto as e:
+                # 이 메일 하나 때문에 뒤 메일이 계속 막히지 않게, 받지 못한 메일은 건너뛴 것으로 기록한다
+                log.warning("account %s: 메일 %s 을(를) 받지 못해 건너뜀 (%s)", acc["id"], uid, e)
+                with db.connect() as conn:
+                    conn.execute("INSERT OR IGNORE INTO pop_uids (account_id, uid) VALUES (?, ?)",
+                                 (acc["id"], uid))
+                if "line too long" in str(e):
+                    break      # 응답을 읽다 만 연결은 더 쓸 수 없다. 나머지는 다음 확인 때 받는다
+                continue
+            mail = mailfetch.parse_mail(raw)
             notify = push.should_notify(mail, rules)
             with db.connect() as conn:
                 cur = conn.execute(
@@ -71,7 +83,10 @@ def _fetch_new(acc, known: set[str], rules: dict) -> int:
         try:
             pop.quit()
         except Exception:
-            pass
+            try:
+                pop.close()      # quit 이 실패하면 소켓이 닫히지 않는다
+            except Exception:
+                pass
         push.notify_new_mails(acc["user_id"], to_notify)     # 중간에 실패해도 저장된 메일은 알린다
     return saved
 

@@ -424,6 +424,61 @@ def test_sync_login_delay_message(client, admin, monkeypatch):
     assert client.post("/mails/sync", headers=admin).status_code == 429
 
 
+def test_long_line_limit_raised():
+    import poplib
+
+    assert poplib._MAXLINE >= mailfetch.MAX_RETR_BYTES     # 줄바꿈 없는 긴 메일도 받을 수 있어야 한다
+
+
+def test_unfetchable_mail_is_skipped_not_retried(client, admin, monkeypatch):
+    import poplib
+
+    class FakePop:
+        def quit(self):
+            pass
+
+    def raw(subject):
+        return f"From: a@example.com\r\nSubject: {subject}\r\n\r\nbody".encode()
+
+    calls = []
+
+    def fetch(pop, num):
+        calls.append(num)
+        if num == 1:
+            raise poplib.error_proto(b"-ERR message corrupted")
+        if num == 2:
+            raise poplib.error_proto("line too long")
+        return raw(f"ok-{num}")
+
+    monkeypatch.setattr(mailfetch, "connect", lambda *a: FakePop())
+    monkeypatch.setattr(mailfetch, "list_uids", lambda pop: {})
+    client.put("/me/mail-account", headers=admin,
+               json={"mail_user": "boss@hprobot.ai", "mail_password": "pw"})
+    monkeypatch.setattr(mailfetch, "list_uids", lambda pop: {"bad-err": 1, "bad-long": 2, "good": 3})
+    monkeypatch.setattr(mailfetch, "fetch_raw", fetch)
+    monkeypatch.setattr(push, "send_to_user", lambda user_id, payloads: None)
+
+    # 서버가 거부한 메일은 건너뛰고 계속, 줄이 너무 긴 메일은 건너뛰고 이번 확인을 끝낸다
+    assert client.post("/mails/sync", headers=admin).json() == {"new_mails": 0}
+    assert calls == [1, 2]
+    # 다음 확인에서는 실패한 메일을 다시 받지 않고 뒤 메일을 받는다
+    assert client.post("/mails/sync", headers=admin).json() == {"new_mails": 1}
+    assert calls == [1, 2, 3]
+    assert client.get("/mails", headers=admin).json()[0]["subject"] == "ok-3"
+    assert client.get("/me/mail-account", headers=admin).json()["last_error"] is None
+
+
+def test_sync_line_too_long_is_not_reported_as_login_failure(client, admin, monkeypatch):
+    import poplib
+
+    def boom(*a):
+        raise poplib.error_proto("line too long")
+
+    monkeypatch.setattr(mailfetch, "connect", boom)
+    r = client.post("/mails/sync", headers=admin)
+    assert r.status_code == 502 and "비밀번호 문제는 아닙니다" in r.text
+
+
 def test_build_reply_message():
     msg = mailfetch.build_reply("me@hprobot.ai", ["kim@example.com", "lee@example.com"], "RE: 납품 일정",
                                 "안녕하세요.\n확인했습니다.", "<orig@example.com>")

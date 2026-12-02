@@ -18,6 +18,10 @@ SMTP_HOST = "smtp.cafe24.com"
 SMTP_PORT = 587
 TIMEOUT = 30
 
+# poplib 는 응답 한 줄이 2048바이트를 넘으면 error_proto("line too long") 을 던진다.
+# 줄바꿈 없이 긴 HTML 메일이 흔하므로 한도를 넉넉히 올린다.
+poplib._MAXLINE = 20 * 1024 * 1024
+
 CONFIG_PATH = Path(__file__).with_name("config.ini")
 
 

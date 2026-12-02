@@ -547,6 +547,8 @@ def sync_now(user=Depends(current_user)):
         text = str(e).upper()
         if "LOGIN-DELAY" in text or "IN-USE" in text:
             raise HTTPException(429, "메일 서버가 잠시 뒤에 다시 접속하라고 응답했습니다. 10초쯤 뒤에 다시 시도하세요.")
+        if "LINE TOO LONG" in text:
+            raise HTTPException(502, "메일 서버 응답 중 한 줄이 너무 길어 읽지 못했습니다. 계정이나 비밀번호 문제는 아닙니다.")
         raise HTTPException(502, "메일 서버가 로그인을 거부했습니다. 메일 계정 화면에서 비밀번호를 확인하세요.")
     except Exception as e:
         raise HTTPException(502, f"메일 서버 확인에 실패했습니다: {type(e).__name__}")
